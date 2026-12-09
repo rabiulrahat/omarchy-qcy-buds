@@ -116,8 +116,10 @@ const fakeRunner = {
 
 Store.register(fakeRunner);
 assert.equal(syncedCount, 0, "must not overwrite panel defaults before first sync");
+assert.equal(Store.isBusy(), false);
 
 Store.enqueue(["anc", "indoor", "--strength", "1"], fakeRunner);
+assert.equal(Store.isBusy(), true);
 Store.enqueue(["balance", "40"], fakeRunner);
 Store.enqueue(["balance", "65"], fakeRunner);
 Store.enqueue(["anc", "off"], fakeRunner);
@@ -127,6 +129,7 @@ assert.deepEqual(executed[0], ["anc", "indoor", "--strength", "1"]);
 // While "anc" and "balance" are still queued, an incoming snapshot must not clobber optimistic state
 Store.setOptimistic({ ancMode: "off", balance: 65 });
 Store.finishExec(samplePayload);
+assert.equal(Store.isBusy(), true);
 assert.equal(fakeRunner.lastState.ancMode, "off");
 assert.equal(fakeRunner.lastState.balance, 65);
 assert.equal(executed.length, 2);
@@ -135,5 +138,8 @@ assert.deepEqual(executed[1], ["balance", "65"]);
 Store.finishExec(samplePayload);
 assert.equal(executed.length, 3);
 assert.deepEqual(executed[2], ["anc", "off"]);
+
+Store.finishExec(samplePayload);
+assert.equal(Store.isBusy(), false);
 
 console.log("test_store.mjs: all assertions passed");

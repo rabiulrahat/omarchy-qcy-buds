@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import struct
 import unittest
+from unittest import mock
 
-from qcy_ctl import cli, protocol
+from qcy_ctl import cli, protocol, transport
 
 
 class TestProtocolCodecs(unittest.TestCase):
@@ -162,6 +163,117 @@ class TestProtocolCodecs(unittest.TestCase):
             self.assertEqual(p.bands, sdk_qcy.QCY_N20_PRO_PRESETS[p.name].bands)
         selected = sdk_dialect.select_dialect({10: bytes.fromhex("1c528079")})
         self.assertEqual(selected.name, "qcy-jl-new")
+
+
+class TestReconnectLogic(unittest.TestCase):
+    def test_reconnect_bt_device_reclaims_after_drop(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_btctl(args: list[str], timeout: float = 3.0) -> str:
+            calls.append(args)
+            if args[:1] == ["info"]:
+                info_count = sum(1 for c in calls if c[:1] == ["info"])
+                if info_count == 1:
+                    return "Connected: yes\n"
+                if info_count == 2:
+                    return "Connected: no\n"
+                return "Connected: yes\n"
+            return ""
+
+        clock = {"t": 0.0}
+
+        def fake_mono() -> float:
+            clock["t"] += 0.3
+            return clock["t"]
+
+        with (
+            mock.patch.object(transport, "_run_bluetoothctl", side_effect=fake_btctl),
+            mock.patch.object(transport.time, "monotonic", side_effect=fake_mono),
+            mock.patch.object(transport.time, "sleep"),
+        ):
+            ok = transport.reconnect_bt_device("00:11:22:33:44:55", drop_wait=2.5, timeout=15.0)
+
+        self.assertTrue(ok)
+        self.assertIn(["connect", "00:11:22:33:44:55"], calls)
+
+    def test_reconnect_bt_device_no_drop_returns_true(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_btctl(args: list[str], timeout: float = 3.0) -> str:
+            calls.append(args)
+            return "Connected: yes\n"
+
+        clock = {"t": 0.0}
+
+        def fake_mono() -> float:
+            clock["t"] += 0.5
+            return clock["t"]
+
+        with (
+            mock.patch.object(transport, "_run_bluetoothctl", side_effect=fake_btctl),
+            mock.patch.object(transport.time, "monotonic", side_effect=fake_mono),
+            mock.patch.object(transport.time, "sleep"),
+        ):
+            ok = transport.reconnect_bt_device("00:11:22:33:44:55", drop_wait=2.5, timeout=15.0)
+
+        self.assertTrue(ok)
+        self.assertFalse(any(c[:1] == ["connect"] for c in calls))
+
+    def test_reconnect_bt_device_timeout_returns_false(self) -> None:
+        clock = {"t": 0.0}
+
+        def fake_mono() -> float:
+            clock["t"] += 5.0
+            return clock["t"]
+
+        with (
+            mock.patch.object(transport, "_run_bluetoothctl", return_value="Connected: no\n"),
+            mock.patch.object(transport.time, "monotonic", side_effect=fake_mono),
+            mock.patch.object(transport.time, "sleep"),
+        ):
+            ok = transport.reconnect_bt_device("00:11:22:33:44:55", drop_wait=2.5, timeout=15.0)
+
+        self.assertFalse(ok)
+
+    def test_find_ldac_card_profile(self) -> None:
+        cards_with_ldac = """
+Card #42
+\tName: bluez_card.00_11_22_33_44_55
+\tDriver: module-bluez5-device.c
+\tProfiles:
+\t\toff: Off (sinks: 0, sources: 0, priority: 0, available: yes)
+\t\ta2dp-sink-aac: High Fidelity Playback (A2DP Sink, codec AAC) (sinks: 1, sources: 0, priority: 133, available: yes)
+\t\ta2dp-sink-ldac: High Fidelity Playback (A2DP Sink, codec LDAC) (sinks: 1, sources: 0, priority: 135, available: yes)
+\tActive Profile: a2dp-sink-aac
+"""
+        self.assertEqual(
+            transport.find_ldac_card_profile(cards_with_ldac, "00:11:22:33:44:55"),
+            ("bluez_card.00_11_22_33_44_55", "a2dp-sink-ldac"),
+        )
+
+        already_active = cards_with_ldac.replace(
+            "Active Profile: a2dp-sink-aac", "Active Profile: a2dp-sink-ldac"
+        )
+        self.assertIsNone(
+            transport.find_ldac_card_profile(already_active, "00:11:22:33:44:55")
+        )
+
+        no_ldac = cards_with_ldac.replace(
+            "\t\ta2dp-sink-ldac: High Fidelity Playback (A2DP Sink, codec LDAC) (sinks: 1, sources: 0, priority: 135, available: yes)\n",
+            "",
+        )
+        self.assertIsNone(
+            transport.find_ldac_card_profile(no_ldac, "00:11:22:33:44:55")
+        )
+
+    def test_cli_no_reconnect_flag(self) -> None:
+        parser = cli._build_parser()
+        ldac_default = parser.parse_args(["ldac", "on"])
+        self.assertFalse(ldac_default.no_reconnect)
+        ldac_skip = parser.parse_args(["ldac", "on", "--no-reconnect"])
+        self.assertTrue(ldac_skip.no_reconnect)
+        mp_skip = parser.parse_args(["multipoint", "on", "--no-reconnect"])
+        self.assertTrue(mp_skip.no_reconnect)
 
 
 if __name__ == "__main__":

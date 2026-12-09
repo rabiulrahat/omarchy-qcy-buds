@@ -92,6 +92,110 @@ def discover_qcy_device(preferred_mac: str | None = None) -> tuple[str, str] | N
     return mac, name
 
 
+def is_bt_connected(mac: str) -> bool:
+    """Return True when BlueZ reports the target MAC is currently connected."""
+    target = validate_mac(mac)
+    return bool(_parse_bt_info(_run_bluetoothctl(["info", target]))["connected"])
+
+
+def reconnect_bt_device(mac: str, *, drop_wait: float = 2.5, timeout: float = 15.0) -> bool:
+    """Wait briefly for a radio reboot drop, then actively reclaim the BT link."""
+    target = validate_mac(mac)
+    start = time.monotonic()
+    deadline = start + max(0.0, timeout)
+    drop_deadline = min(start + max(0.0, drop_wait), deadline)
+
+    dropped = not is_bt_connected(target)
+    while not dropped and time.monotonic() < drop_deadline:
+        time.sleep(0.3)
+        if not is_bt_connected(target):
+            dropped = True
+            break
+
+    if not dropped:
+        return True
+
+    while time.monotonic() < deadline:
+        _run_bluetoothctl(["connect", target], timeout=4.0)
+        if is_bt_connected(target):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.5, remaining))
+    return is_bt_connected(target)
+
+
+def find_ldac_card_profile(pactl_cards_output: str, mac: str) -> tuple[str, str] | None:
+    """Parse `pactl list cards` output to find an available inactive LDAC profile."""
+    card_name = f"bluez_card.{validate_mac(mac).replace(':', '_')}"
+    in_card = False
+    in_profiles = False
+    candidates: list[str] = []
+    active_profile = ""
+
+    for line in pactl_cards_output.splitlines():
+        s = line.strip()
+        if line.startswith("Card #"):
+            if in_card:
+                break
+            in_profiles = False
+            continue
+        if s == f"Name: {card_name}":
+            in_card = True
+            continue
+        if not in_card:
+            continue
+        if s == "Profiles:":
+            in_profiles = True
+            continue
+        if s.startswith("Active Profile:"):
+            in_profiles = False
+            active_profile = s.split(":", 1)[1].strip()
+            continue
+        if s.startswith(("Properties:", "Ports:", "Driver:", "Owner Module:")):
+            in_profiles = False
+            continue
+        if in_profiles and ":" in s:
+            low = s.lower()
+            if "codec ldac" in low and "available: yes" in low:
+                prof = s.split(":", 1)[0].strip()
+                if prof:
+                    candidates.append(prof)
+
+    if candidates and candidates[0] != active_profile:
+        return card_name, candidates[0]
+    return None
+
+
+def prefer_ldac_audio_profile(mac: str, wait_sec: float = 1.0) -> bool:
+    """Best-effort switch of PipeWire card profile to LDAC after reconnect."""
+    if wait_sec > 0:
+        time.sleep(wait_sec)
+    try:
+        res = subprocess.run(
+            ["pactl", "list", "cards"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        match = find_ldac_card_profile(res.stdout or "", mac)
+        if match is None:
+            return False
+        card_name, profile_name = match
+        set_res = subprocess.run(
+            ["pactl", "set-card-profile", card_name, profile_name],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        return set_res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 class QcyRfcommClient:
     """Serialized RFCOMM channel 1 client using openrcsp_sdk FrameDecoder."""
 
@@ -124,6 +228,14 @@ class QcyRfcommClient:
             raise
         self._lock_fd = fd
 
+        try:
+            self._open_socket()
+        except Exception:
+            self._release_lock()
+            raise
+        return self
+
+    def _open_socket(self) -> None:
         transient = {
             errno.EBUSY,
             errno.EAGAIN,
@@ -147,25 +259,45 @@ class QcyRfcommClient:
                 if (isinstance(exc, TimeoutError) or exc.errno in transient) and attempt < 3:
                     time.sleep(0.5 * (attempt + 1))
                     continue
-                self._release_lock()
                 raise
         if sock is None:
-            self._release_lock()
             assert last_err is not None
             raise last_err
         sock.settimeout(2.0)
         self._sock = sock
         self._decoder.reset()
         self._rx_frames.clear()
-        return self
 
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    def _close_socket(self) -> None:
         if self._sock is not None:
             try:
                 self._sock.close()
             except OSError:
                 pass
             self._sock = None
+
+    def reconnect_after_radio_restart(
+        self,
+        *,
+        prefer_ldac: bool = False,
+        drop_wait: float = 2.5,
+        timeout: float = 15.0,
+    ) -> bool:
+        """Close RFCOMM, reclaim the BT connection after radio reboot, and reopen RFCOMM."""
+        self._close_socket()
+        if not reconnect_bt_device(self.mac, drop_wait=drop_wait, timeout=timeout):
+            return False
+        if prefer_ldac:
+            prefer_ldac_audio_profile(self.mac)
+        time.sleep(0.4)
+        try:
+            self._open_socket()
+        except OSError:
+            return False
+        return True
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._close_socket()
         self._release_lock()
 
     def _release_lock(self) -> None:

@@ -407,7 +407,7 @@ Panel {
     if (!Store.isLeader(root)) return
     if (hasQcyBluetooth) {
       hotplugDebounce.restart()
-    } else {
+    } else if (!Store.isBusy()) {
       hotplugDebounce.stop()
       Store.markDisconnected()
     }

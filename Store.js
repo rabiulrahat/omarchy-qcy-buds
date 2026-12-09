@@ -136,6 +136,10 @@ function isLeader(panel) {
   return leader === panel;
 }
 
+function isBusy() {
+  return running;
+}
+
 function register(panel) {
   if (listeners.indexOf(panel) < 0) listeners.push(panel);
   if (!leader) leader = panel;

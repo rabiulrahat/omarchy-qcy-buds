@@ -126,9 +126,19 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_ldac = sub.add_parser("ldac", parents=[common], help="Toggle LDAC codec (auto-disables multipoint when enabling)")
     p_ldac.add_argument("state", type=_parse_bool_arg, metavar="on|off")
+    p_ldac.add_argument(
+        "--no-reconnect",
+        action="store_true",
+        help="Skip automatic Bluetooth reconnect after radio restart",
+    )
 
     p_mp = sub.add_parser("multipoint", parents=[common], help="Toggle Multipoint dual-device (auto-disables LDAC when enabling)")
     p_mp.add_argument("state", type=_parse_bool_arg, metavar="on|off")
+    p_mp.add_argument(
+        "--no-reconnect",
+        action="store_true",
+        help="Skip automatic Bluetooth reconnect after radio restart",
+    )
 
     p_sleep = sub.add_parser("sleep", parents=[common], help="Toggle sleep mode (touch lock)")
     p_sleep.add_argument("state", type=_parse_bool_arg, metavar="on|off")
@@ -149,6 +159,52 @@ def _build_parser() -> argparse.ArgumentParser:
     p_kset.add_argument("action", choices=list(protocol.KEY_ACTIONS))
 
     return parser
+
+
+def _toggle_exclusive_feature(
+    client: QcyRfcommClient,
+    *,
+    target_cmd: int,
+    other_cmd: int,
+    enabled: bool,
+    prefer_ldac: bool,
+    auto_reconnect: bool,
+    dev_name: str,
+    use_json: bool,
+) -> int:
+    """Toggle mutually exclusive LDAC/Multipoint and reclaim BT after radio restart."""
+    if enabled:
+        other_raw = client.read_qcy(other_cmd)
+        if other_raw and protocol.decode_zero_off(other_raw):
+            client.write_qcy(other_cmd, protocol.encode_zero_off(False))
+            time.sleep(0.2)
+    try:
+        client.write_qcy(target_cmd, protocol.encode_zero_off(enabled))
+    except OSError:
+        if not (auto_reconnect and client.reconnect_after_radio_restart(prefer_ldac=False)):
+            raise
+        client.write_qcy(target_cmd, protocol.encode_zero_off(enabled))
+
+    if auto_reconnect:
+        if not client.reconnect_after_radio_restart(prefer_ldac=prefer_ldac):
+            msg = (
+                "Earbuds restarted after toggle; failed to reconnect laptop "
+                "(check if phone grabbed the connection)"
+            )
+            if use_json:
+                _print_json({"connected": False, "error": msg, "mac": client.mac})
+                return 0
+            print(f"Error: {msg}", file=sys.stderr)
+            return 1
+    else:
+        time.sleep(0.1)
+
+    st = client.read_status(fallback_name=dev_name)
+    if use_json:
+        _print_json(st)
+    else:
+        _print_status_text(st)
+    return 0
 
 
 def _handle_command(args: argparse.Namespace, client: QcyRfcommClient, dev_name: str) -> int:
@@ -282,34 +338,28 @@ def _handle_command(args: argparse.Namespace, client: QcyRfcommClient, dev_name:
         return 0
 
     if cmd == "ldac":
-        if args.state:
-            mp_raw = client.read_qcy(protocol.QCY_CMD_MULTIPOINT)
-            if mp_raw and protocol.decode_zero_off(mp_raw):
-                client.write_qcy(protocol.QCY_CMD_MULTIPOINT, protocol.encode_zero_off(False))
-                time.sleep(0.2)
-        client.write_qcy(protocol.QCY_CMD_LDAC, protocol.encode_zero_off(args.state))
-        time.sleep(0.1)
-        st = client.read_status(fallback_name=dev_name)
-        if use_json:
-            _print_json(st)
-        else:
-            _print_status_text(st)
-        return 0
+        return _toggle_exclusive_feature(
+            client,
+            target_cmd=protocol.QCY_CMD_LDAC,
+            other_cmd=protocol.QCY_CMD_MULTIPOINT,
+            enabled=bool(args.state),
+            prefer_ldac=bool(args.state),
+            auto_reconnect=not getattr(args, "no_reconnect", False),
+            dev_name=dev_name,
+            use_json=use_json,
+        )
 
     if cmd == "multipoint":
-        if args.state:
-            ldac_raw = client.read_qcy(protocol.QCY_CMD_LDAC)
-            if ldac_raw and protocol.decode_zero_off(ldac_raw):
-                client.write_qcy(protocol.QCY_CMD_LDAC, protocol.encode_zero_off(False))
-                time.sleep(0.2)
-        client.write_qcy(protocol.QCY_CMD_MULTIPOINT, protocol.encode_zero_off(args.state))
-        time.sleep(0.1)
-        st = client.read_status(fallback_name=dev_name)
-        if use_json:
-            _print_json(st)
-        else:
-            _print_status_text(st)
-        return 0
+        return _toggle_exclusive_feature(
+            client,
+            target_cmd=protocol.QCY_CMD_MULTIPOINT,
+            other_cmd=protocol.QCY_CMD_LDAC,
+            enabled=bool(args.state),
+            prefer_ldac=False,
+            auto_reconnect=not getattr(args, "no_reconnect", False),
+            dev_name=dev_name,
+            use_json=use_json,
+        )
 
     if cmd == "sleep":
         client.write_qcy(protocol.QCY_CMD_SLEEP_MODE, protocol.encode_two_off(args.state))
