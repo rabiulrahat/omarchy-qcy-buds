@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import struct
 import unittest
 from unittest import mock
@@ -274,6 +277,36 @@ Card #42
         self.assertTrue(ldac_skip.no_reconnect)
         mp_skip = parser.parse_args(["multipoint", "on", "--no-reconnect"])
         self.assertTrue(mp_skip.no_reconnect)
+
+    def test_discover_pinned_mac_does_not_fallback_to_other_device(self) -> None:
+        def fake_btctl(args: list[str], timeout: float = 3.0) -> str:
+            if args == ["info", "00:11:22:33:44:55"]:
+                return "Name: QCY MeloBuds N20 Pro\nModalias: bluetooth:v05D6p000Ad0240\nConnected: no\n"
+            if args == ["devices", "Connected"]:
+                return "Device 00:11:22:33:44:66 QCY MeloBuds N20 Pro\n"
+            if args == ["info", "00:11:22:33:44:66"]:
+                return "Name: QCY MeloBuds N20 Pro\nModalias: bluetooth:v05D6p000Ad0240\nConnected: yes\n"
+            return ""
+
+        with mock.patch.object(transport, "_run_bluetoothctl", side_effect=fake_btctl):
+            self.assertIsNone(transport.discover_qcy_device("00:11:22:33:44:55"))
+            self.assertEqual(
+                transport.discover_qcy_device(None),
+                ("00:11:22:33:44:66", "QCY MeloBuds N20 Pro"),
+            )
+
+    def test_cli_targeted_write_fails_when_device_disconnected(self) -> None:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(cli, "discover_qcy_device", return_value=None),
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = cli.main(["--json", "--mac", "00:11:22:33:44:55", "anc", "off"])
+        self.assertEqual(rc, 1)
+        out = json.loads(buf.getvalue())
+        self.assertFalse(out["connected"])
+        self.assertEqual(out["mac"], "00:11:22:33:44:55")
+        self.assertIn("no longer connected", out["error"])
 
 
 if __name__ == "__main__":

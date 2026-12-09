@@ -100,13 +100,13 @@ assert.equal(parsed.balance, 0);
 assert.equal(parsed.toneVolume, 8);
 assert.equal(parsed.autoOffMin, 30);
 
-// 4. Command queue coalescing & pending-write preservation
+// 4. Command queue coalescing, target MAC pinning & pending-write preservation
 Store.resetForTest();
 const executed = [];
 let syncedCount = 0;
 const fakeRunner = {
-  execCli(args) {
-    executed.push(args);
+  execCli(args, mac) {
+    executed.push({ args, mac });
   },
   syncFromStore(st) {
     syncedCount += 1;
@@ -118,28 +118,42 @@ Store.register(fakeRunner);
 assert.equal(syncedCount, 0, "must not overwrite panel defaults before first sync");
 assert.equal(Store.isBusy(), false);
 
-Store.enqueue(["anc", "indoor", "--strength", "1"], fakeRunner);
-assert.equal(Store.isBusy(), true);
-Store.enqueue(["balance", "40"], fakeRunner);
-Store.enqueue(["balance", "65"], fakeRunner);
-Store.enqueue(["anc", "off"], fakeRunner);
-assert.equal(executed.length, 1);
-assert.deepEqual(executed[0], ["anc", "indoor", "--strength", "1"]);
+// Unpinned write without a captured MAC must be rejected
+assert.equal(Store.enqueue(["anc", "off"], fakeRunner), false);
+assert.equal(executed.length, 0);
 
-// While "anc" and "balance" are still queued, an incoming snapshot must not clobber optimistic state
+const targetMacA = "00:11:22:33:44:55";
+const targetMacB = "00:11:22:33:44:66";
+assert.equal(Store.enqueue(["anc", "indoor", "--strength", "1"], fakeRunner, targetMacA), true);
+assert.equal(Store.isBusy(), true);
+Store.enqueue(["balance", "40"], fakeRunner, targetMacA);
+Store.enqueue(["balance", "65"], fakeRunner, targetMacA);
+Store.enqueue(["anc", "off"], fakeRunner, targetMacA);
+assert.equal(executed.length, 1);
+assert.deepEqual(executed[0], { args: ["anc", "indoor", "--strength", "1"], mac: targetMacA });
+
+// Even if an incoming snapshot switches to another device, queued writes keep their captured MAC
+const otherDevicePayload = JSON.stringify(
+  Object.assign(JSON.parse(samplePayload), { mac: targetMacB })
+);
 Store.setOptimistic({ ancMode: "off", balance: 65 });
-Store.finishExec(samplePayload);
+Store.finishExec(otherDevicePayload);
 assert.equal(Store.isBusy(), true);
 assert.equal(fakeRunner.lastState.ancMode, "off");
 assert.equal(fakeRunner.lastState.balance, 65);
 assert.equal(executed.length, 2);
-assert.deepEqual(executed[1], ["balance", "65"]);
+assert.deepEqual(executed[1], { args: ["balance", "65"], mac: targetMacA });
 
-Store.finishExec(samplePayload);
+Store.finishExec(otherDevicePayload);
 assert.equal(executed.length, 3);
-assert.deepEqual(executed[2], ["anc", "off"]);
+assert.deepEqual(executed[2], { args: ["anc", "off"], mac: targetMacA });
 
-Store.finishExec(samplePayload);
+// When a targeted write fails because the device disconnected, remaining queued writes for that MAC are dropped
+Store.enqueue(["balance", "50"], fakeRunner, targetMacA);
+Store.finishExec(JSON.stringify({ connected: false, error: "Target QCY earbuds disconnected", mac: targetMacA }));
 assert.equal(Store.isBusy(), false);
+assert.equal(fakeRunner.lastState.deviceConnected, false);
+assert.equal(fakeRunner.lastState.mac, "");
+assert.equal(executed.length, 3);
 
 console.log("test_store.mjs: all assertions passed");

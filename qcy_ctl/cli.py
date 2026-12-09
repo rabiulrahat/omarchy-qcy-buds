@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from typing import Any
@@ -426,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     use_json = bool(getattr(args, "json", False))
     mac_arg = getattr(args, "mac", None)
+    explicit_mac = mac_arg or os.environ.get("QCY_MAC")
 
     # Local offline command: eq presets does not need earbuds connected
     if args.cmd == "eq" and getattr(args, "eq_cmd", None) == "presets":
@@ -441,11 +443,19 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         if use_json:
             _print_json({"connected": False, "error": str(exc)})
-            return 0
-        print(f"Error: {exc}", file=sys.stderr)
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     if found is None:
+        if explicit_mac:
+            target_mac = explicit_mac.strip().upper()
+            msg = f"Target QCY earbuds {target_mac} are no longer connected"
+            if use_json:
+                _print_json({"connected": False, "error": msg, "mac": target_mac})
+            else:
+                print(f"Error: {msg}", file=sys.stderr)
+            return 1
         msg = "No connected QCY earbuds found"
         if use_json:
             _print_json({"connected": False, "error": msg})
@@ -460,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, RuntimeError) as exc:
         if use_json:
             _print_json({"connected": False, "error": str(exc), "mac": mac})
-            return 0
+            return 1 if explicit_mac else 0
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

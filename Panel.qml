@@ -176,12 +176,13 @@ Panel {
     root.autoOffMin = st.autoOffMin
   }
 
-  function execCli(args) {
+  function execCli(args, targetMac) {
     var scriptPath = String(Qt.resolvedUrl("qcy_ctl_cli.py")).replace(/^file:\/\//, "")
     var cmd = ["python3", scriptPath, "--json"]
-    if (macOverride !== "") {
+    var mac = Store.sanitizeMac(targetMac || "") || macOverride
+    if (mac !== "") {
       cmd.push("--mac")
-      cmd.push(macOverride)
+      cmd.push(mac)
     }
     for (var i = 0; i < args.length; i++) cmd.push(String(args[i]))
     ctlProc.outputBuffer = ""
@@ -190,7 +191,14 @@ Panel {
   }
 
   function runCtl(args) {
-    Store.enqueue(args, root)
+    Store.enqueue(args, root, macOverride)
+  }
+
+  function runWrite(args, optimisticPatch) {
+    var mac = Store.sanitizeMac(deviceMac || macOverride)
+    if (!deviceConnected || mac === "") return false
+    if (optimisticPatch) Store.setOptimistic(optimisticPatch)
+    return Store.enqueue(args, root, mac)
   }
 
   function refresh() {
@@ -203,30 +211,25 @@ Panel {
 
   function setAncMode(mode) {
     if (mode === "off") {
-      Store.setOptimistic({ ancMode: "off" })
-      runCtl(["anc", "off"])
+      runWrite(["anc", "off"], { ancMode: "off" })
     } else if (mode === "transparency") {
-      Store.setOptimistic({ ancMode: "transparency" })
-      runCtl(["anc", "transparency"])
+      runWrite(["anc", "transparency"], { ancMode: "transparency" })
     } else {
       var sc = ancScene || "indoor"
       var st = ancStrength
-      Store.setOptimistic({ ancMode: "anc", ancScene: sc, ancStrength: st })
-      runCtl(["anc", sc, "--strength", String(st)])
+      runWrite(["anc", sc, "--strength", String(st)], { ancMode: "anc", ancScene: sc, ancStrength: st })
     }
   }
 
   function setAncScene(scene) {
     var st = ancStrength
-    Store.setOptimistic({ ancMode: "anc", ancScene: scene, ancStrength: st })
-    runCtl(["anc", scene, "--strength", String(st)])
+    runWrite(["anc", scene, "--strength", String(st)], { ancMode: "anc", ancScene: scene, ancStrength: st })
   }
 
   function setAncStrength(level) {
     var clamped = Math.max(0, Math.min(2, Math.round(level)))
     var sc = (ancScene === "noisy" || ancScene === "commuting" || ancScene === "indoor") ? ancScene : "indoor"
-    Store.setOptimistic({ ancMode: "anc", ancScene: sc, ancStrength: clamped })
-    runCtl(["anc", sc, "--strength", String(clamped)])
+    runWrite(["anc", sc, "--strength", String(clamped)], { ancMode: "anc", ancScene: sc, ancStrength: clamped })
   }
 
   function cycleAnc() {
@@ -241,47 +244,40 @@ Panel {
 
   function setEqPreset(name) {
     if (name === "custom") return
-    Store.setOptimistic({ eqPreset: name })
-    runCtl(["eq", "preset", name])
+    runWrite(["eq", "preset", name], { eqPreset: name })
   }
 
   function setLdac(on) {
     if (ldacOn === on) return
-    Store.setOptimistic({ ldacOn: on, multipointOn: on ? false : multipointOn })
-    runCtl(["ldac", on ? "on" : "off"])
+    runWrite(["ldac", on ? "on" : "off"], { ldacOn: on, multipointOn: on ? false : multipointOn })
   }
 
   function setMultipoint(on) {
     if (multipointOn === on) return
-    Store.setOptimistic({ multipointOn: on, ldacOn: on ? false : ldacOn })
-    runCtl(["multipoint", on ? "on" : "off"])
+    runWrite(["multipoint", on ? "on" : "off"], { multipointOn: on, ldacOn: on ? false : ldacOn })
   }
 
   function setSleepMode(on) {
     if (sleepModeOn === on) return
-    Store.setOptimistic({ sleepModeOn: on })
-    runCtl(["sleep", on ? "on" : "off"])
+    runWrite(["sleep", on ? "on" : "off"], { sleepModeOn: on })
   }
 
   function setBalance(val) {
     var clamped = Math.max(0, Math.min(100, Math.round(val)))
     if (balance === clamped) return
-    Store.setOptimistic({ balance: clamped })
-    runCtl(["balance", String(clamped)])
+    runWrite(["balance", String(clamped)], { balance: clamped })
   }
 
   function setToneVolume(val) {
     var clamped = Math.max(0, Math.min(toneVolumeMax, Math.round(val)))
     if (toneVolume === clamped) return
-    Store.setOptimistic({ toneVolume: clamped })
-    runCtl(["tone-volume", String(clamped)])
+    runWrite(["tone-volume", String(clamped)], { toneVolume: clamped })
   }
 
   function setAutoOff(mins) {
     var clamped = Math.max(0, Math.round(Number(mins) || 0))
     if (autoOffMin === clamped) return
-    Store.setOptimistic({ autoOffMin: clamped })
-    runCtl(["auto-off", clamped === 0 ? "off" : String(clamped)])
+    runWrite(["auto-off", clamped === 0 ? "off" : String(clamped)], { autoOffMin: clamped })
   }
 
   // ---- Keyboard cursor -----------------------------------------------------

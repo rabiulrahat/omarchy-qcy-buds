@@ -23,10 +23,23 @@ var VALID_EQ_PRESETS = {
   "custom": true
 };
 
+var WRITE_CMDS = {
+  "anc": true,
+  "eq": true,
+  "ldac": true,
+  "multipoint": true,
+  "sleep": true,
+  "balance": true,
+  "tone-volume": true,
+  "auto-off": true,
+  "keys": true
+};
+
 var listeners = [];
 var leader = null;
 var pendingCmds = [];
 var running = false;
+var activeMac = "";
 
 var state = createEmptyState();
 
@@ -120,9 +133,14 @@ function normalizeSettings(settings) {
   };
 }
 
-function cmdKey(args) {
+function cmdKey(item) {
+  var args = item && !Array.isArray(item) && item.args ? item.args : item;
   if (!args || args.length === 0) return "";
   return String(args[0]);
+}
+
+function isWriteCmd(args) {
+  return Boolean(WRITE_CMDS[cmdKey(args)]);
 }
 
 function hasPendingCmd(key) {
@@ -153,6 +171,7 @@ function unregister(panel) {
   if (leader === panel) {
     var wasRunning = running;
     running = false;
+    activeMac = "";
     leader = listeners.length > 0 ? listeners[0] : null;
     if (leader) {
       if (wasRunning) {
@@ -181,23 +200,30 @@ function setOptimistic(patch) {
   broadcast();
 }
 
-function enqueue(args, runner) {
+function enqueue(args, runner, targetMac) {
+  var pinnedMac = sanitizeMac(targetMac || "");
+  if (isWriteCmd(args) && !pinnedMac) {
+    return false;
+  }
   if (!leader) leader = runner;
   if (running) {
     var slot = cmdKey(args);
     pendingCmds = pendingCmds.filter(function(c) { return cmdKey(c) !== slot; });
-    pendingCmds.push(args);
-    return;
+    pendingCmds.push({ args: args, mac: pinnedMac });
+    return true;
   }
   running = true;
-  leader.execCli(args);
+  activeMac = pinnedMac;
+  leader.execCli(args, pinnedMac);
+  return true;
 }
 
 function drainNext() {
   if (!leader || running || pendingCmds.length === 0) return;
   var next = pendingCmds.shift();
   running = true;
-  leader.execCli(next);
+  activeMac = next.mac;
+  leader.execCli(next.args, next.mac);
 }
 
 function parseStatusJson(raw) {
@@ -277,6 +303,7 @@ function applySnapshot(raw) {
   state.deviceConnected = parsed.connected;
   state.deviceError = parsed.error;
   if (!parsed.connected) {
+    state.mac = "";
     broadcast();
     return;
   }
@@ -315,7 +342,13 @@ function applySnapshot(raw) {
 }
 
 function finishExec(raw) {
+  var prevMac = activeMac;
   running = false;
+  activeMac = "";
+  var parsed = parseStatusJson(raw);
+  if (parsed && !parsed.connected && prevMac) {
+    pendingCmds = pendingCmds.filter(function(c) { return c.mac !== prevMac; });
+  }
   applySnapshot(raw);
   drainNext();
 }
@@ -324,6 +357,7 @@ function markDisconnected() {
   state.hasSynced = true;
   state.deviceConnected = false;
   state.deviceError = "";
+  state.mac = "";
   pendingCmds = [];
   broadcast();
 }
@@ -333,5 +367,6 @@ function resetForTest() {
   leader = null;
   pendingCmds = [];
   running = false;
+  activeMac = "";
   state = createEmptyState();
 }
