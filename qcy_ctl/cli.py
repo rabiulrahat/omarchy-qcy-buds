@@ -207,6 +207,8 @@ def _handle_command(args: argparse.Namespace, client: QcyRfcommClient, dev_name:
                 print(f"VID / PID: 0x{tinfo['qcy_vid']:04X} / 0x{tinfo['pid']:04X}")
             if "sdk_type" in tinfo:
                 print(f"SDK Type:  0x{tinfo['sdk_type']:02X} ({tinfo.get('pro_code', '')})")
+            if "dialect" in tinfo:
+                print(f"Dialect:   {tinfo['dialect']}")
         return 0
 
     if cmd == "anc":

@@ -13,6 +13,9 @@ import tempfile
 import time
 from typing import Any
 
+from openrcsp_sdk import protocol as P
+from openrcsp_sdk import qcy_jl_new as Q
+
 from . import protocol
 
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
@@ -90,7 +93,7 @@ def discover_qcy_device(preferred_mac: str | None = None) -> tuple[str, str] | N
 
 
 class QcyRfcommClient:
-    """Serialized RFCOMM channel 1 client for JieLi RCSP + QCY JL_NEW."""
+    """Serialized RFCOMM channel 1 client using openrcsp_sdk FrameDecoder."""
 
     def __init__(self, mac: str, channel: int = 1, timeout: float = 6.0) -> None:
         self.mac = validate_mac(mac)
@@ -99,8 +102,8 @@ class QcyRfcommClient:
         self._sn = 1
         self._sock: socket.socket | None = None
         self._lock_fd: int | None = None
-        self._rx_buf = bytearray()
-        self._rx_frames: list[tuple[int, int, bytes]] = []
+        self._decoder = P.FrameDecoder()
+        self._rx_frames: list[P.Frame] = []
 
     def _next_sn(self) -> int:
         sn = self._sn
@@ -152,7 +155,7 @@ class QcyRfcommClient:
             raise last_err
         sock.settimeout(2.0)
         self._sock = sock
-        self._rx_buf.clear()
+        self._decoder.reset()
         self._rx_frames.clear()
         return self
 
@@ -186,63 +189,39 @@ class QcyRfcommClient:
         chunk = self._sock.recv(4096)
         if not chunk:
             return False
-        self._rx_buf.extend(chunk)
-        idx = 0
-        n = len(self._rx_buf)
-        while idx < n:
-            pos = self._rx_buf.find(protocol.RCSP_MAGIC, idx)
-            if pos < 0:
-                idx = max(idx, n - 2)
-                break
-            if pos + 8 > n:
-                idx = pos
-                break
-            flags = self._rx_buf[pos + 3]
-            opcode = self._rx_buf[pos + 4]
-            body_len = (self._rx_buf[pos + 5] << 8) | self._rx_buf[pos + 6]
-            end_pos = pos + 7 + body_len
-            if end_pos >= n:
-                idx = pos
-                break
-            if self._rx_buf[end_pos] == protocol.RCSP_END:
-                self._rx_frames.append((flags, opcode, bytes(self._rx_buf[pos + 7 : end_pos])))
-                idx = end_pos + 1
-            else:
-                idx = pos + 3
-        if idx > 0:
-            del self._rx_buf[:idx]
+        self._rx_frames.extend(self._decoder.feed(chunk))
         return True
 
     def _exchange(
         self,
-        frame: bytes,
+        frame_bytes: bytes,
         expected_opcode: int,
         expected_sn: int | None = None,
         wait_timeout: float = 1.8,
         expected_qcy_cmd: int | None = None,
-    ) -> bytes | None:
+    ) -> P.Frame | None:
         if self._sock is None:
             raise RuntimeError("RFCOMM socket is not connected")
         self._rx_frames.clear()
-        self._sock.sendall(frame)
+        self._sock.sendall(frame_bytes)
         deadline = time.monotonic() + wait_timeout
         while True:
             while self._rx_frames:
-                flags, opcode, body = self._rx_frames.pop(0)
-                if (flags & 0x80) != 0:
+                frame = self._rx_frames.pop(0)
+                if frame.is_command or frame.opcode != expected_opcode:
                     continue
-                if opcode != expected_opcode:
+                if expected_sn is not None and frame.sn != expected_sn:
                     continue
-                if expected_opcode == protocol.OPCODE_CUSTOM and expected_qcy_cmd is not None:
-                    if len(body) >= 4:
-                        sn = body[1]
-                        cmd = body[2]
-                        if (expected_sn is None or sn == expected_sn) and cmd == expected_qcy_cmd:
-                            return body
-                    continue
-                if expected_sn is not None and len(body) >= 2 and body[1] != expected_sn:
-                    continue
-                return body
+                if expected_opcode == P.CMD_CUSTOM and expected_qcy_cmd is not None:
+                    if frame.status != 0:
+                        return frame
+                    try:
+                        cmd_id, _ = Q.decode_item(frame.payload)
+                    except ValueError:
+                        continue
+                    if cmd_id != expected_qcy_cmd:
+                        continue
+                return frame
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
@@ -251,27 +230,31 @@ class QcyRfcommClient:
 
     def read_target_info(self) -> dict[str, Any] | None:
         sn = self._next_sn()
-        frame = protocol.encode_rcsp(protocol.OPCODE_TARGET_INFO, bytes([sn, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]))
-        body = self._exchange(frame, protocol.OPCODE_TARGET_INFO, expected_sn=sn, wait_timeout=1.5)
-        if body is None:
+        raw = P.encode_command(P.CMD_GET_TARGET_INFO, b"\xff\xff\xff\xff\x00", sn=sn, has_response=True)
+        frame = self._exchange(raw, P.CMD_GET_TARGET_INFO, expected_sn=sn, wait_timeout=1.5)
+        if frame is None:
             return None
-        return protocol.parse_target_info(body)
+        ltvs = {attr.type: attr.data for attr in P.parse_ltv(frame.payload)}
+        info = protocol.decode_target_info_ltvs(ltvs)
+        info["status"] = frame.status
+        info["sn"] = frame.sn
+        return info
 
     def read_qcy(self, cmd_id: int, wait_timeout: float = 1.8) -> bytes | None:
         for attempt in range(2):
             sn = self._next_sn()
-            frame = protocol.encode_qcy_read(sn, cmd_id)
-            body = self._exchange(
-                frame,
-                protocol.OPCODE_CUSTOM,
+            raw = Q.encode_read_frame(cmd_id, sn=sn)
+            frame = self._exchange(
+                raw,
+                P.CMD_CUSTOM,
                 expected_sn=sn,
                 wait_timeout=wait_timeout,
                 expected_qcy_cmd=cmd_id,
             )
-            if body is not None:
-                status, _, _, params = protocol.parse_qcy_response(body)
-                if status != 0:
+            if frame is not None:
+                if frame.status != 0:
                     return None
+                _, params = Q.decode_item(frame.payload)
                 return params
             if attempt == 0:
                 time.sleep(0.1)
@@ -288,23 +271,28 @@ class QcyRfcommClient:
         if self._sock is None:
             raise RuntimeError("RFCOMM socket is not connected")
         sn = self._next_sn()
-        frame = protocol.encode_qcy_write(sn, cmd_id, params)
+        raw = Q.encode_write_frame(cmd_id, params, sn=sn)
         self._rx_frames.clear()
-        self._sock.sendall(frame)
+        self._sock.sendall(raw)
         ack_seen = False
         notify_seen = False
         ack_deadline = time.monotonic() + wait_timeout
         notify_deadline: float | None = None
         while True:
             while self._rx_frames:
-                flags, opcode, body = self._rx_frames.pop(0)
-                if (flags & 0x80) == 0 and opcode == protocol.OPCODE_CUSTOM and len(body) >= 2 and body[1] == sn:
+                frame = self._rx_frames.pop(0)
+                if not frame.is_command and frame.opcode == P.CMD_CUSTOM and frame.sn == sn:
                     ack_seen = True
                     if wait_notify_timeout <= 0:
                         return
                     if notify_deadline is None:
                         notify_deadline = time.monotonic() + wait_notify_timeout
-                elif (flags & 0x80) != 0 and opcode == protocol.OPCODE_CUSTOM and len(body) >= 3 and body[1] == cmd_id:
+                elif (
+                    frame.is_command
+                    and frame.opcode == P.CMD_CUSTOM
+                    and len(frame.payload) >= 2
+                    and frame.payload[0] == cmd_id
+                ):
                     notify_seen = True
                     if ack_seen:
                         return

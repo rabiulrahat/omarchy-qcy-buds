@@ -38,6 +38,7 @@ class TestProtocolCodecs(unittest.TestCase):
         flags, opcode, body = frames[0]
         self.assertEqual((flags, opcode), (0x00, 0x03))
         info = protocol.parse_target_info(body)
+        self.assertEqual(info["dialect"], "qcy-jl-new")
         self.assertEqual(info["protocol_version"], "2.0")
         self.assertEqual(info["edr_mac"], "00:11:22:33:44:55")
         self.assertEqual(info["ble_mac"], "00:11:22:33:44:66")
@@ -148,6 +149,19 @@ class TestProtocolCodecs(unittest.TestCase):
         a2 = parser.parse_args(["anc", "indoor", "--strength", "1", "--json", "--mac", "00:11:22:33:44:55"])
         self.assertTrue(a2.json)
         self.assertEqual(a2.mac, "00:11:22:33:44:55")
+
+    def test_openrcsp_sdk_backing(self) -> None:
+        from openrcsp_sdk import dialect as sdk_dialect
+        from openrcsp_sdk import qcy_jl_new as sdk_qcy
+
+        self.assertEqual(
+            [p.name for p in protocol.EQ_PRESETS],
+            list(sdk_qcy.QCY_N20_PRO_PRESETS.keys()),
+        )
+        for p in protocol.EQ_PRESETS:
+            self.assertEqual(p.bands, sdk_qcy.QCY_N20_PRO_PRESETS[p.name].bands)
+        selected = sdk_dialect.select_dialect({10: bytes.fromhex("1c528079")})
+        self.assertEqual(selected.name, "qcy-jl-new")
 
 
 if __name__ == "__main__":

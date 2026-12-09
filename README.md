@@ -38,6 +38,8 @@ omarchy plugin remove io.github.rabiulrahat.qcy-buds
 
 No sudo or pkexec is required.
 
+The RCSP wire codec and QCY `JL_NEW` dialect are provided by the bundled pure-Python stdlib core of [OpenRCSP-SDK](https://github.com/JonyBepary/OpenRCSP-SDK) (`QcyJlNewDialect`, MIT License — see [openrcsp_sdk/LICENSE](openrcsp_sdk/LICENSE)).
+
 ## Optional CLI Usage
 
 You can also invoke the bundled helper directly from a terminal:
