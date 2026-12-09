@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.rabiulrahat.qcy-buds",
+  "name": "QCY Earbuds",
+  "version": "1.0.0",
+  "author": "Rabiul Rahat",
+  "license": "MIT",
+  "description": "Control QCY JieLi JL_NEW earbuds (battery, ANC scenes, EQ presets, LDAC, multipoint) from the Omarchy bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "QCY Earbuds",
+    "description": "Battery, ANC scenes, EQ presets, and codec controls for QCY JieLi JL_NEW earbuds.",
+    "category": "Audio",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showBattery": true,
+      "hideWhenDisconnected": false,
+      "pollIntervalSec": 60,
+      "macAddress": ""
+    },
+    "schema": [
+      {
+        "key": "showBattery",
+        "type": "boolean",
+        "label": "Show battery percentage in bar",
+        "defaultValue": true
+      },
+      {
+        "key": "hideWhenDisconnected",
+        "type": "boolean",
+        "label": "Hide bar icon when disconnected",
+        "defaultValue": false
+      },
+      {
+        "key": "pollIntervalSec",
+        "type": "integer",
+        "label": "Battery refresh interval (seconds)",
+        "min": 15,
+        "max": 300,
+        "step": 15,
+        "defaultValue": 60
+      },
+      {
+        "key": "macAddress",
+        "type": "string",
+        "label": "Target Bluetooth MAC (optional)",
+        "defaultValue": ""
+      }
+    ]
+  }
+}
